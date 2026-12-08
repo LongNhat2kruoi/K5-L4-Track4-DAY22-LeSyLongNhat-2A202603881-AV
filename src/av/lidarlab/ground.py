@@ -108,8 +108,49 @@ def ransac_ground(xyz, iters: int = 100, dist: float = 0.15, seed=1, max_range: 
     Returns:
         dict ``{normal [a, b, c], d, inliers (count of best RANSAC plane), candidates (m), height (n,) float32}``.
     """
-    # TODO 2: write your code here (see README).
-    raise NotImplementedError("TODO 2")
+    p = np.asarray(xyz, dtype=np.float32).reshape(-1, 3)
+    pd = p.astype(np.float64)
+    near = np.nonzero(pd[:, 0] ** 2 + pd[:, 1] ** 2 <= max_range ** 2)[0]
+    stride = max(1, len(near) // sample)
+    cand = pd[near[::stride]]
+    m = len(cand)
+    rng = np.random.default_rng(seed)
+    best, best_count = None, 0
+    if m >= 3:
+        for _ in range(iters):
+            ids = rng.choice(m, 3, replace=False)
+            v1, v2 = cand[ids[1]] - cand[ids[0]], cand[ids[2]] - cand[ids[0]]
+            normal = np.cross(v1, v2)
+            length = np.linalg.norm(normal)
+            if length < 1e-9:
+                continue
+            normal /= length
+            if normal[2] < 0:
+                normal = -normal
+            if normal[2] < min_normal_z:
+                continue
+            d = -float(normal @ cand[ids[0]])
+            count = int(np.count_nonzero(np.abs(cand @ normal + d) <= dist))
+            if count > best_count:
+                best_count, best = count, (normal.copy(), d)
+    if best is None:
+        z0 = float(np.percentile(cand[:, 2], 5)) if m else 0.0
+        normal, d = np.array([0.0, 0.0, 1.0]), -z0
+        inliers = 0
+    else:
+        normal, d = best
+        inliers = best_count
+        mask = np.abs(cand @ normal + d) <= dist
+        if mask.sum() >= 3:
+            q = cand[mask]
+            A = np.column_stack((q[:, 0], q[:, 1], np.ones(len(q))))
+            pp, qq, rr = np.linalg.lstsq(A, q[:, 2], rcond=None)[0]
+            scale = math.sqrt(pp * pp + qq * qq + 1.0)
+            refined = np.array([-pp / scale, -qq / scale, 1.0 / scale])
+            if refined[2] >= min_normal_z:
+                normal, d = refined, -float(rr / scale)
+    height = (pd @ normal + d).astype(np.float32)
+    return {"normal": normal.tolist(), "d": float(d), "inliers": inliers, "candidates": m, "height": height}
 
 
 def plane_z(g, x, y):
